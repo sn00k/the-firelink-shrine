@@ -46,3 +46,7 @@ The live site is hosted on **ChatGPT Sites**. The bot runs separately on **Cloud
 5. Optionally run `npm run smoke:builds` after both builds to check the packaged site and bot without contacting Discord. Publish through Sites and test the home page, the gallery and Bonfire while signed out. A push to GitHub does not deploy either the site or the bot.
 
 Keep Discord tokens, Sites secrets, project-specific configuration, generated builds and gallery uploads out of Git.
+
+## License
+
+Released under the [MIT License](LICENSE).
