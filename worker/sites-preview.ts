@@ -3,6 +3,21 @@ import type { BonfireEvent, EmberItem, SiteEnv, WorkerContext } from './types.ts
 
 const upstream = 'https://firelink-shrine-test.robin-41b.workers.dev'
 const item = /^\/media\/\d{13}-\d{17,20}$/
+const emberId = /^\d{13}-\d{17,20}$/
+const encoder = new TextEncoder()
+async function signer(key: string) {
+  return crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify'])
+}
+async function ticket(key: CryptoKey, purpose: 'media' | 'page', id: string) {
+  const bytes = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode('firelink-v1:' + purpose + ':' + id)))
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+}
+async function validTicket(key: CryptoKey, purpose: 'media' | 'page', id: string, sig: string | null) {
+  if (!sig || !/^[0-9a-f]{64}$/.test(sig)) return false
+  const bytes = Uint8Array.from(sig.match(/../g) ?? [], byte => parseInt(byte, 16))
+  return crypto.subtle.verify('HMAC', key, bytes, encoder.encode('firelink-v1:' + purpose + ':' + id))
+}
+
 const types = new Set(['image/png', 'image/jpeg', 'image/webp'])
 const clean = { 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' }
 export const notFound = () => Response.json({ error: 'Not found.' }, { status: 404, headers: clean })
@@ -19,11 +34,26 @@ export async function serveGallery(request: Request, env: SiteEnv, send: typeof 
   const key = env.EMBERS_PREVIEW_KEY
   if (typeof key !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key)) return new Response(null, { status: 503, headers: clean })
 
-  if (!publicRead) return readUpstream(path, key, false, send)
+  let target = path
+  const before = url.searchParams.get('before')
+  const sig = url.searchParams.get('v')
+  let authorisedMedia = false
+  if (path === '/api/embers' && before !== null) {
+    // The site issues signed cursors only for pages returned by the bot.
+    const [cursor = '', proof = ''] = before.split('.', 2)
+    if (before !== cursor + '.' + proof || !emberId.test(cursor) ||
+        !await validTicket(await signer(key), 'page', cursor, proof)) return notFound()
+    target += '?before=' + cursor
+  } else if (item.test(path) && sig !== null) {
+    authorisedMedia = await validTicket(await signer(key), 'media', path.slice(7), sig)
+    if (!authorisedMedia) return notFound()
+  }
+
+  if (!publicRead) return readUpstream(target, key, false, send)
   // Cache only successful, sanitised responses for public readers, not private
   // previews. A normal refresh sees edits within the short freshness window.
   const cachedRead = async (target: string) => {
-    const cacheKey = new Request(url.origin + '/_firelink-public-cache/v1' + target)
+    const cacheKey = new Request(url.origin + '/_firelink-public-cache/v2' + target)
     try {
       const hit = await cache?.match(cacheKey)
       if (hit) {
@@ -43,14 +73,14 @@ export async function serveGallery(request: Request, env: SiteEnv, send: typeof 
     return result
   }
 
-  if (item.test(path)) {
+  if (item.test(path) && !authorisedMedia) {
     // Refuse invented media IDs without forwarding each guess to the storage Worker.
     const manifest = await cachedRead('/api/embers')
     if (!manifest.ok) return new Response(null, { status: 503, headers: clean })
     const { items } = await manifest.json() as { items: EmberItem[] }
-    if (!items.some(entry => entry.src === path)) return notFound()
+    if (!items.some(entry => '/media/' + entry.id === path)) return notFound()
   }
-  return cachedRead(path)
+  return cachedRead(target)
 }
 
 async function readUpstream(path: string, key: string, publicRead: boolean, send: typeof fetch) {
@@ -75,14 +105,24 @@ async function readUpstream(path: string, key: string, publicRead: boolean, send
         upcoming: (Array.isArray(upcoming) ? upcoming : []).slice(0, 2).map(later => sanitize(later)).filter(Boolean),
       }, { headers: clean })
     }
-    if (resp.status === 404 && path !== '/api/embers') return notFound()
+    if (resp.status === 404) return notFound()
     if (!resp.ok) throw new Error('Unavailable')
-    if (path === '/api/embers') {
-      const result = await resp.json() as { items?: EmberItem[] }
-      const items = (Array.isArray(result.items) ? result.items : []).slice(0, 200).flatMap(({ id, caption, createdAt, pinned }) =>
-        typeof id === 'string' && item.test('/media/' + id)
-          ? [{ id, src: '/media/' + id, caption: String(caption ?? '').slice(0, 140), createdAt, ...(pinned === true ? { pinned: true } : {}) }] : [])
-      return Response.json({ items }, { headers: clean })
+    if (path === '/api/embers' || path.startsWith('/api/embers?before=')) {
+      const result = await resp.json() as { items?: EmberItem[], nextCursor?: unknown }
+      const isContinuation = path !== '/api/embers'
+      const next = typeof result.nextCursor === 'string' && emberId.test(result.nextCursor) ? result.nextCursor : ''
+      const sign = next || isContinuation ? await signer(key) : undefined
+      const rows = (Array.isArray(result.items) ? result.items : []).slice(0, 200).filter(
+        row => row && typeof row.id === 'string' && emberId.test(row.id) && !(isContinuation && row.pinned === true),
+      )
+      const items = await Promise.all(rows.map(async ({ id, caption, createdAt, pinned }) => ({
+        id, src: '/media/' + id + (sign ? '?v=' + await ticket(sign, 'media', id) : ''),
+        caption: String(caption ?? '').slice(0, 140), createdAt, ...(pinned === true ? { pinned: true } : {}),
+      })))
+      return Response.json({
+        items,
+        ...(next && sign ? { nextCursor: next + '.' + await ticket(sign, 'page', next) } : {}),
+      }, { headers: clean })
     }
     const mime = resp.headers.get('content-type')
     if (!mime || !types.has(mime)) return notFound()

@@ -23,9 +23,9 @@ Local development shows sample content by default and does not require Discord, 
 
 ## Post a screenshot
 
-1. If your image is larger than 700 KB, open **Optimise an Image** on the site. It accepts originals up to 40 MB and 24 megapixels and saves a WebP or JPEG of 700 KB or less. The original stays in your browser.
-2. Post one image in `#embers`. If you want a caption, add a separate `Caption:` line in the same post. Captions support plain text, `*italics*` and `**bold**`.
-3. An Ember Keeper can add 🔥 to publish the image, 📌 to pin a published image, or use **Apps → Firelink Keeper → Remove from Embers** to remove it from the site without deleting the Discord post.
+1. Post one PNG, JPEG or WebP (up to 20 MB with automatic optimisation enabled) in `#embers`. **Optimise an Image** is optional: if Discord or the bot rejects a large file, the tool can shrink a local original up to 40 MB and 24 megapixels without uploading it.
+2. If you want a caption, add a separate `Caption:` line in the same post. Captions support plain text, `*italics*` and `**bold**`.
+3. An Ember Keeper can add 🔥 to publish a gallery copy (at most 2 MB; the original stays in Discord), 📌 to pin a published image, or use **Apps → Firelink Keeper → Remove from Embers** to remove it from the site without deleting the Discord post.
 
 Only post images and captions that can be shared publicly. The Discord post and the copy in the gallery are separate.
 

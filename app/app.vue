@@ -18,6 +18,10 @@ const demo: Ember[] = [
 ]
 const embers = ref<Ember[]>(live ? [] : demo)
 const latestLimit = ref(EMBER_BATCH)
+const nextCursor = ref<string | null>(null)
+const loadingOlder = ref(false)
+const olderError = ref(false)
+type GalleryPage = { items: Ember[], nextCursor?: string | null }
 const gallerySection = ref<HTMLElement>()
 const latestCount = computed(() => embers.value.filter(ember => !ember.pinned).length)
 const visible = computed(() => visibleEmbers(embers.value, latestLimit.value))
@@ -44,15 +48,18 @@ const date = computed(() => {
   return formatBonfireDate(event.value.startsAt, event.value.endsAt)
 })
 async function refreshGallery() {
-  if (pending.value && embers.value.length) return
+  if ((pending.value && embers.value.length) || loadingOlder.value) return
   pending.value = true
   galleryError.value = false
   try {
-    const { items } = await $fetch<{ items: Ember[] }>('/api/embers', { cache: 'no-store' })
+    const page = await $fetch<GalleryPage>('/api/embers', { cache: 'no-store' })
     dialog.value?.close()
     active.value = 0
-    if (!Array.isArray(items)) throw new Error('Invalid gallery response')
-    embers.value = items
+    if (!Array.isArray(page.items)) throw new Error('Invalid gallery response')
+    embers.value = page.items
+    nextCursor.value = typeof page.nextCursor === 'string' ? page.nextCursor : null
+    latestLimit.value = EMBER_BATCH
+    olderError.value = false
   } catch {
     galleryError.value = true
   } finally {
@@ -75,8 +82,29 @@ async function refreshBonfire() {
 onMounted(() => { if (live) { void refreshGallery(); void refreshBonfire() } })
 
 async function showMore() {
+  if (pending.value || loadingOlder.value) return
   const offset = visible.value.latest.length
-  latestLimit.value += EMBER_BATCH
+  if (latestCount.value <= offset && nextCursor.value) {
+    const before = nextCursor.value
+    loadingOlder.value = true
+    olderError.value = false
+    try {
+      const page = await $fetch<GalleryPage>('/api/embers', { query: { before }, cache: 'no-store' })
+      if (!Array.isArray(page.items)) throw new Error('Invalid gallery response')
+      const known = new Set(embers.value.map(({ id }) => id))
+      const add = page.items.filter(ember => {
+        if (ember.pinned || known.has(ember.id)) return false
+        known.add(ember.id)
+        return true
+      })
+      embers.value = [...embers.value, ...add]
+      nextCursor.value = typeof page.nextCursor === 'string' && page.nextCursor !== before ? page.nextCursor : null
+    } catch {
+      olderError.value = true
+      return
+    } finally { loadingOlder.value = false }
+  }
+  latestLimit.value = offset + EMBER_BATCH
   await nextTick()
   gallerySection.value?.querySelectorAll<HTMLButtonElement>('.ember-group-latest .tile')[offset]?.focus()
 }
@@ -188,7 +216,7 @@ onBeforeUnmount(() => { if (prepared.value) URL.revokeObjectURL(prepared.value) 
           <p class="eyebrow"><span class="spark"></span> 03 / GALLERY</p>
           <div class="row gallery-intro"><div><h2>Embers</h2><p>{{ live ? 'Screenshots, guild moments, and stories worth sharing around the fire.' : 'A preview of where guild screenshots will go. The images below are illustrations.' }}</p></div>
           <button type="button" class="text-btn" @click="prep?.showModal()">Optimise an Image <span aria-hidden="true">↗</span></button></div>
-          <button v-if="live" type="button" class="button secondary gallery-refresh" :disabled="pending" @click="refreshGallery">Refresh gallery</button>
+          <button v-if="live" type="button" class="button secondary gallery-refresh" :disabled="pending || loadingOlder" @click="refreshGallery">Refresh gallery</button>
           <p v-if="pending" role="status">Loading images…</p><p v-else-if="galleryError">Couldn’t load the gallery.</p><p v-else-if="!embers.length">No images posted yet.</p>
           <template v-else>
             <section v-for="group in galleryGroups" :key="group.key" class="ember-group" :class="'ember-group-' + group.key" :aria-labelledby="'embers-' + group.key">
@@ -199,7 +227,8 @@ onBeforeUnmount(() => { if (prepared.value) URL.revokeObjectURL(prepared.value) 
                   <img :src="ember.src" alt="" loading="lazy"><span v-if="ember.caption" class="tile-caption"><EmberCaption :caption="ember.caption" /><small aria-hidden="true">↗</small></span>
                 </button>
               </div>
-              <button v-if="group.key === 'latest' && group.items.length < latestCount" class="button secondary gallery-more" type="button" @click="showMore">Load more</button>
+              <button v-if="group.key === 'latest' && (group.items.length < latestCount || nextCursor)" class="button secondary gallery-more" type="button" :disabled="pending || loadingOlder" @click="showMore">{{ loadingOlder ? 'Loading…' : 'Load more' }}</button>
+              <p v-if="group.key === 'latest' && olderError" role="status">Couldn’t load older images. Try again.</p>
             </section>
           </template>
         </section>
@@ -213,11 +242,12 @@ onBeforeUnmount(() => { if (prepared.value) URL.revokeObjectURL(prepared.value) 
     </dialog>
     <dialog ref="prep" class="prep" aria-labelledby="prep-title">
       <div class="dialog-top"><h2 id="prep-title">Optimise an Ember</h2><button type="button" @click="prep?.close()" aria-label="Close image optimiser">✕</button></div>
-      <p>Choose an image up to {{ maxInputMB }} MB. Your browser makes a WebP or JPEG of 700 KB or less. Nothing is uploaded.</p>
+      <p v-if="live">Firelink Keeper automatically optimises PNG, JPEG and WebP attachments up to 20 MB for Embers. Gallery copies are at most 2 MB; the originals stay in Discord.</p>
+      <p>Need a smaller file before posting? Choose an original up to {{ maxInputMB }} MB to optimise it in your browser. Nothing is uploaded.</p>
       <label class="file-label">Choose image<input type="file" accept="image/*" :disabled="prepBusy" @change="prepare"></label>
       <p role="status">{{ prepStatus }}</p>
       <a v-if="prepared" :href="prepared" :download="savedName" class="button">Download image <span aria-hidden="true">↓</span></a>
-      <p v-if="prepared">Then attach the downloaded image to <code>/ember</code> in Discord.</p>
+      <p v-if="prepared">Post the downloaded image in <strong>#embers</strong>. An Ember Keeper can add it to the gallery with 🔥.</p>
     </dialog>
   </div>
 </template>

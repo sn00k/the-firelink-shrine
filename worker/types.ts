@@ -1,13 +1,13 @@
 export type ImageMime = 'image/png' | 'image/jpeg' | 'image/webp'
-export type ImageMetadata = { mime?: ImageMime, caption?: string }
+export type ImageMetadata = { mime?: ImageMime, caption?: string, size?: number }
 type AssetReader = { fetch(request: Request): Promise<Response> }
-type KvListOptions = { prefix: string, limit: number }
+type KvListOptions = { prefix: string, limit: number, cursor?: string }
 type KvPutOptions = { metadata?: ImageMetadata, expirationTtl?: number }
 interface EmberKV {
   get(key: string): Promise<string | null>
   getWithMetadata(key: string, type: 'arrayBuffer'): Promise<{ value: ArrayBuffer | null, metadata?: ImageMetadata | null }>
   getWithMetadata(key: string, type: 'stream'): Promise<{ value: ReadableStream<Uint8Array> | null, metadata?: ImageMetadata | null }>
-  list(options: KvListOptions): Promise<{ keys: Array<{ name: string, metadata?: ImageMetadata }>, list_complete: boolean }>
+  list(options: KvListOptions): Promise<{ keys: Array<{ name: string, metadata?: ImageMetadata }>, list_complete: boolean, cursor?: string }>
   put(key: string, value: string | Uint8Array<ArrayBuffer>, options?: KvPutOptions): Promise<void>
   delete(key: string): Promise<void>
 }
@@ -34,6 +34,8 @@ interface ImageTransformer {
   output(options: { format: 'image/webp', quality: number, anim: boolean }): Promise<{ response(): Response }>
 }
 export interface WorkerEnv {
+  EMBERS_RETENTION?: { idFromName(name: string): unknown; get(id: unknown): {fetch(request: Request): Promise<Response>} }
+  EMBERS_RETENTION_MODE?: string
   ASSETS?: AssetReader
   EMBERS?: ImageStorage
   EMBERS_KV?: EmberKV

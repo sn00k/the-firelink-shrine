@@ -1,3 +1,5 @@
+export { EmbersRetention } from './retention-object.ts'
+import type { Entry as RetentionEntry } from './retention-coordinator.ts'
 import { defaultEdgeCache } from './cache.ts'
 import type {
   DiscordAttachment, DiscordChannel, DiscordCommand, DiscordInteraction, DiscordMember, DiscordMessage,
@@ -9,8 +11,12 @@ type MemberCache = Map<string, boolean | null>
 type DiscordReader = <T>(path: string) => Promise<T | null> | null
 
 const API = 'https://discord.com/api/v10'
-const SOURCE_MAX = 10_000_000
-const WEBSITE_MAX = 700_000
+const SOURCE_MAX = 20_000_000
+const WEBSITE_MAX = 1_000_000
+const OPTIMISED_MAX = 2_000_000
+const SIZE_WARNING_TTL = 8 * 86400
+const SIZE_WARNING = (limitMB: number) => 'This image is too large for Embers (' + limitMB + ' MB max). Use [Optimise an Image](<https://firelink.robins.nu/>) on the guild site, then post the smaller file and add 🔥 to the new post.'
+const OPTIMISATION_WARNING = 'I could not optimise this image for Embers. Use [Optimise an Image](<https://firelink.robins.nu/>) on the guild site, then post the smaller file and add 🔥 to the new post.'
 const HOSTS = new Set(['cdn.discordapp.com', 'media.discordapp.net'])
 const isImageMime = (value: unknown): value is ImageMime =>
   value === 'image/png' || value === 'image/jpeg' || value === 'image/webp'
@@ -42,6 +48,21 @@ const messageItem = (id: string) => itemID(discordMillis(id), id)
 const keyFor = (id: string) => PREFIX + itemID(MAX_TIME - Number(id.slice(0, 13)), id.slice(14))
 class UserError extends Error {}
 
+const retentionActive = (env: WorkerEnv) => env.EMBERS_RETENTION_MODE === 'active'
+const retentionReadable = (env: WorkerEnv) => retentionActive(env) || env.EMBERS_RETENTION_MODE === 'review'
+const galleryPaused = (env: WorkerEnv) => ['pause', 'seed', 'review'].includes(env.EMBERS_RETENTION_MODE ?? '')
+async function retentionRead<T>(env: WorkerEnv, route: string, init?: RequestInit): Promise<T> {
+  const binding = env.EMBERS_RETENTION
+  if (!binding) throw new UserError('Embers storage is temporarily unavailable.')
+  const protectedHeaders = new Headers(init?.headers)
+  protectedHeaders.set('x-firelink-retention-mode', env.EMBERS_RETENTION_MODE ?? '')
+  const response = await binding.get(binding.idFromName('guild-gallery')).fetch(new Request('https://retention.internal' + route, { ...init, headers: protectedHeaders }))
+  if (!response.ok) throw new UserError('Embers storage is temporarily unavailable.')
+  return (await response.json()) as T
+}
+const retentionStatus = (env: WorkerEnv, id: string) =>
+  retentionRead<{ready: boolean; evicted: boolean; paused: boolean} | null>(env, '/status?id=' + id)
+
 // Preserve the same media IDs and metadata if the guild later migrates to R2.
 function storage(env: WorkerEnv): ImageStorage | undefined {
   if (env.EMBERS_KV) {
@@ -67,7 +88,7 @@ function storage(env: WorkerEnv): ImageStorage | undefined {
         if ((!list_complete || keys.length >= 200) && !keys.some(x => x.name === key)) {
           throw new UserError('The gallery is full. Remove an image before adding another.')
         }
-        await kv.put(key, bytes, { metadata: { mime: httpMetadata.contentType, caption: customMetadata.caption } })
+        await kv.put(key, bytes, { metadata: { mime: httpMetadata.contentType, caption: customMetadata.caption, size: bytes.byteLength } })
       },
       delete: key => kv.delete(key),
     }
@@ -142,6 +163,7 @@ async function bonfire(request: Request, env: WorkerEnv) {
 
 async function loadPins(env: WorkerEnv): Promise<string[]> {
   if (!env.EMBERS_KV || env.EMBERS_PINNING_ENABLED !== 'true') return []
+  if (retentionReadable(env)) return (await retentionRead<string[] | null>(env, '/pins')) ?? []
   try {
     const ids: unknown = JSON.parse((await env.EMBERS_KV.get(PINS_KEY)) ?? '[]')
     return Array.isArray(ids) ? [...new Set(ids.filter((id: unknown): id is string => typeof id === 'string' && ITEM.test(id)))].slice(0, PIN_LIMIT) : []
@@ -153,7 +175,24 @@ function galleryItem(id: string, caption: unknown) {
     createdAt: new Date(Number(id.slice(0, 13))).toISOString() }
 }
 
-async function gallery(env: WorkerEnv) {
+async function gallery(env: WorkerEnv, before?: string | null) {
+  if (before && !ITEM.test(before)) return json({ items: [] }, 400)
+  if (env.EMBERS_RETENTION_MODE === 'seed' && !before) {
+    // The preview-key authenticated Site read can bootstrap this paused
+    // deployment without waiting for Cron propagation. It never evicts.
+    try { await retentionRead(env, '/seed', { method: 'POST' }) } catch { /* serve the legacy read while seeding is unavailable */ }
+  }
+  if (retentionReadable(env)) {
+    const page = await retentionRead<{rows: Array<RetentionEntry & {pinned?: boolean}>; nextCursor?: string | null} | null>(
+      env, '/catalog' + (before ? '?before=' + before : ''),
+    )
+    if (!page) return json({ items: [] }, 503)
+    return json({
+      items: page.rows.map(r => ({ ...galleryItem(r.id, r.caption), ...(r.pinned ? {pinned: true} : {}) })),
+      nextCursor: page.nextCursor ?? null,
+    })
+  }
+  if (before) return json({ items: [], nextCursor: null })
   const store = storage(env)
   if (!store) return json({ items: [] }, 503)
   const pinIds = await loadPins(env)
@@ -185,6 +224,7 @@ async function gallery(env: WorkerEnv) {
 async function media(request: Request, env: WorkerEnv, id: string) {
   const store = storage(env)
   if (!store || !ITEM.test(id)) return json({ error: 'Image not found.' }, 404)
+  if (retentionReadable(env) && !(await retentionStatus(env, id))?.ready) return json({ error: 'Image not found.' }, 404)
   const object = await store.get(keyFor(id))
   const mime = object?.httpMetadata?.contentType
   if (!object || !isImageMime(mime)) return json({ error: 'Image not found.' }, 404)
@@ -271,7 +311,7 @@ async function imageStream(body: ReadableStream<Uint8Array> | null, max: number)
     done = result.done
     if (result.done) return
     length += result.value.length
-    if (length > max) throw new UserError('The original image must be 10 MB or smaller.')
+    if (length > max) throw new UserError('The original image must be 20 MB or smaller. Use Optimise an Image at https://firelink.robins.nu/ and try again.')
     return result.value
   }
   try {
@@ -309,8 +349,8 @@ function validateAttachment(data: DiscordCommand, env: WorkerEnv) {
 
 function checkedAttachment(attachment: DiscordAttachment | undefined, aid: unknown, env: WorkerEnv): CheckedAttachment {
   if (!attachment || !Number.isSafeInteger(attachment.size) || attachment.size < 1) throw new UserError('Attach an image using the image option.')
-  if (attachment.size > SOURCE_MAX) throw new UserError('The original image must be 10 MB or smaller.')
-  if (!env.IMAGES && attachment.size > WEBSITE_MAX) throw new UserError('The image is over 700 KB. Export a smaller PNG, JPEG or WebP and try again.')
+  if (attachment.size > SOURCE_MAX) throw new UserError('The original image must be 20 MB or smaller. Use Optimise an Image at https://firelink.robins.nu/ and try again.')
+  if (!env.IMAGES && attachment.size > WEBSITE_MAX) throw new UserError('The image is over 1 MB. Use Optimise an Image at https://firelink.robins.nu/ and try again.')
   let url
   try { url = new URL(attachment.url) } catch { throw new UserError('Could not read the attachment from Discord.') }
   const path = /^\/(?:attachments|ephemeral-attachments)\/(\d{17,20})\/(\d{17,20})\/[^/]+$/.exec(url.pathname)
@@ -334,18 +374,24 @@ async function downloadAndSave(url: URL, attachment: DiscordAttachment, env: Wor
   if (!response.ok) throw new UserError('Could not download the attachment from Discord.')
   let bytes: Uint8Array<ArrayBuffer>
   let mime: ImageMime | null
-  if (env.IMAGES) {
+  if (env.IMAGES && attachment.size > WEBSITE_MAX) {
     const input = await imageStream(response.body, SOURCE_MAX)
     try {
       if (attachment.content_type && attachment.content_type !== input.mime) {
         throw new UserError('The attachment type does not match the file.')
       }
       const result = (await env.IMAGES.input(input.stream)
-        .transform({ width: 1440, height: 1440, fit: 'scale-down' })
-        .output({ format: 'image/webp', quality: 72, anim: false })).response()
-      if (!result.ok) throw new Error('Image transformation failed')
-      try { bytes = await readLimited(result.body, WEBSITE_MAX) } catch (error) {
-        if (error instanceof UserError) throw new UserError('The optimised image is over 700 KB. Export a smaller image and try again.')
+        .transform({ width: 2048, height: 2048, fit: 'scale-down' })
+        .output({ format: 'image/webp', quality: 82, anim: false })).response()
+      if (!result.ok) {
+        try { await result.body?.cancel() } catch { /* response already closed */ }
+        if (result.status >= 400 && result.status < 500 && result.status !== 429) {
+          throw new UserError('Cloudflare could not optimise the image. Use Optimise an Image at https://firelink.robins.nu/ and try again.')
+        }
+        throw new Error('Image transformation failed')
+      }
+      try { bytes = await readLimited(result.body, OPTIMISED_MAX) } catch (error) {
+        if (error instanceof UserError) throw new UserError('The optimised image is over 2 MB. Use Optimise an Image at https://firelink.robins.nu/ and try again.')
         throw error
       }
       mime = sniff(bytes)
@@ -363,6 +409,13 @@ async function downloadAndSave(url: URL, attachment: DiscordAttachment, env: Wor
   }
   const store = storage(env)
   if (!store) throw new UserError('Gallery storage is not connected.')
+  if (galleryPaused(env)) throw new UserError('Embers is temporarily read-only.')
+  if (retentionActive(env)) {
+    const params = new URLSearchParams({ id, caption })
+    const saved = await retentionRead<boolean>(env, '/publish?' + params, { method: 'POST', headers: { 'content-type': mime }, body: bytes })
+    if (!saved) throw new UserError('This image is already in Embers or was removed from the gallery.')
+    return
+  }
   await store.put(keyFor(id), bytes, {
     httpMetadata: { contentType: mime, cacheControl: 'no-store' },
     customMetadata: { caption },
@@ -429,10 +482,10 @@ async function authorisedReaction(message: DiscordMessage, env: WorkerEnv, roleI
   return uncertain ? null : false
 }
 
-async function confirmImage(messageId: string, env: WorkerEnv) {
-  if (env.EMBERS_CONFIRM_PUBLICATION !== 'true' || !isID(messageId) || !isID(env.DISCORD_EMBERS_CHANNEL_ID)) return
+async function replyToEmber(messageId: string, env: WorkerEnv, content: string, nonce: string) {
+  if (!isID(messageId) || !isID(env.DISCORD_EMBERS_CHANNEL_ID)) return false
   const token = env.DISCORD_BOT_TOKEN?.trim()
-  if (!token) return
+  if (!token) return false
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 3500)
   try {
@@ -440,16 +493,23 @@ async function confirmImage(messageId: string, env: WorkerEnv) {
       method: 'POST', redirect: 'manual', signal: controller.signal,
       headers: { authorization: 'Bot ' + token, 'content-type': 'application/json' },
       body: JSON.stringify({
-        content: env.TEST_ONLY === 'true' ? 'Image added to the private Embers gallery. 🔥' : 'Image added to Embers. 🔥',
+        content,
         message_reference: { message_id: messageId, fail_if_not_exists: true },
         allowed_mentions: { parse: [], replied_user: false },
-        nonce: BigInt(messageId).toString(36) + '-' + Math.floor(Date.now()/120000).toString(36),
+        nonce,
         enforce_nonce: true,
       }),
     })
     await response.body?.cancel().catch(() => {})
-  } catch { /* a reply failure must not undo the saved image */ }
+    return response.ok
+  } catch { return false }
   finally { clearTimeout(timer) }
+}
+
+async function confirmImage(messageId: string, env: WorkerEnv) {
+  if (env.EMBERS_CONFIRM_PUBLICATION !== 'true') return
+  await replyToEmber(messageId, env, 'Image added to Embers. 🔥',
+    BigInt(messageId).toString(36) + '-' + Math.floor(Date.now()/120000).toString(36))
 }
 
 function hasReaction(message: DiscordMessage, emoji: string) {
@@ -483,10 +543,18 @@ async function refreshPins(messages: DiscordMessage[], env: WorkerEnv, roles: re
     if (!old.includes(id) && await store.head(keyFor(id)) &&
       await authorisedReaction(message, env, roles, memberCache, readDiscord, '📌')) next.push(id)
   }
-  if (old.join() !== next.join()) await env.EMBERS_KV.put(PINS_KEY, JSON.stringify(next))
+  if (old.join() !== next.join()) {
+    if (retentionActive(env)) await retentionRead(env, '/pins', { method: 'POST', body: JSON.stringify(next) })
+    else await env.EMBERS_KV.put(PINS_KEY, JSON.stringify(next))
+  }
 }
 
 async function refreshFlames(env: WorkerEnv) {
+  if (env.EMBERS_RETENTION_MODE === 'seed') {
+    await retentionRead(env, '/seed', { method: 'POST' })
+    return
+  }
+  if (galleryPaused(env)) return
   if (env.EMBERS_REACTIONS_ENABLED !== 'true' || !env.EMBERS_KV ||
       !isID(env.DISCORD_GUILD_ID) || !isID(env.DISCORD_EMBERS_CHANNEL_ID)) return
   const roles = listIDs(env.DISCORD_ALLOWED_ROLE_IDS)
@@ -514,22 +582,51 @@ async function refreshFlames(env: WorkerEnv) {
       hasReaction(m, '🔥'))) {
     if (remainingFetches <= PIN_FETCH_RESERVE + 2) break
     let source: CheckedAttachment | undefined
+    let tooLarge = false
     for (const a of Array.isArray(m.attachments) ? m.attachments : []) {
       if (!isID(a?.id) || !isImageMime(a.content_type)) continue
+      if (Number.isSafeInteger(a.size) && a.size > (env.IMAGES ? SOURCE_MAX : WEBSITE_MAX)) {
+        tooLarge = true
+        continue
+      }
       try { source = checkedAttachment(a, a.id, env); break } catch { /* not an eligible upload */ }
     }
-    if (!source) continue
+    if (!source && !tooLarge) continue
     const id = messageItem(m.id)
     try {
-      if (await env.EMBERS_KV.get('suppressed/' + m.id) || await store.head(keyFor(id))) continue
+      if (await env.EMBERS_KV.get('suppressed/' + m.id)) continue
+      if (retentionActive(env)) {
+        const status = await retentionStatus(env, id)
+        if (!status || status.paused) break
+        if (status.ready || status.evicted) continue
+      } else if (await store.head(keyFor(id))) continue
+      const warningKey = 'warned-size/' + m.id
+      if (await env.EMBERS_KV.get(warningKey)) continue
       if (!await authorisedReaction(m, env, roles, memberCache, readFlames)) continue
       if (await env.EMBERS_KV.get('suppressed/' + m.id)) continue
+      if (!source) {
+        if (!consume(1, PIN_FETCH_RESERVE)) break
+        // A stable nonce handles closely spaced retries; the KV marker covers later scans.
+        if (await replyToEmber(m.id, env, SIZE_WARNING(env.IMAGES ? 20 : 1), 'size-' + BigInt(m.id).toString(36))) {
+          await env.EMBERS_KV.put(warningKey, '1', { expirationTtl: SIZE_WARNING_TTL })
+        }
+        continue
+      }
       // One attachment download and, if enabled, one confirmation.
       if (!consume(2, PIN_FETCH_RESERVE)) break
       // Copy only an explicit caption line, never surrounding chat or the attachment's alt text.
       const caption = typeof m.content === 'string'
         ? text(/^[\t ]*Caption:[\t ]*(.*)$/im.exec(m.content)?.[1], 140) : ''
-      await saveImage(source, env, id, caption)
+      try {
+        await saveImage(source, env, id, caption)
+      } catch (error) {
+        if (env.IMAGES && error instanceof UserError && /^(The optimised image is over|Cloudflare could not optimise the image)/.test(error.message)) {
+          if (await replyToEmber(m.id, env, OPTIMISATION_WARNING, 'size-' + BigInt(m.id).toString(36))) {
+            await env.EMBERS_KV.put(warningKey, '1', { expirationTtl: SIZE_WARNING_TTL })
+          }
+        }
+        continue
+      }
       await confirmImage(m.id, env)
     } catch { /* don't log image links or message data */ }
   }
@@ -604,16 +701,19 @@ async function discord(request: Request, env: WorkerEnv, ctx: WorkerContext) {
   ctx.waitUntil((async () => {
     let content
     try {
+      if (galleryPaused(env)) throw new UserError('Embers is temporarily read-only.')
       if (removeId) {
-        if (!await store.head(keyFor(removeId))) throw new UserError(env.TEST_ONLY === 'true' ? 'Image not found in private test storage.' : 'Image not found in the gallery.')
+        const exists = retentionActive(env) ? (await retentionStatus(env, removeId))?.ready : await store.head(keyFor(removeId))
+        if (!exists) throw new UserError(env.TEST_ONLY === 'true' ? 'Image not found in private test storage.' : 'Image not found in the gallery.')
         const suppressionKey = 'suppressed/' + removeId.slice(14)
         const guard = env.EMBERS_REACTIONS_ENABLED === 'true' ? env.EMBERS_KV : undefined
         if (guard) {
           // A still-present approval reaction must not republish a removed image.
           await guard.put(suppressionKey, '1', { expirationTtl: TOMBSTONE_SECONDS })
         }
-        await store.delete(keyFor(removeId))
-        content = env.TEST_ONLY === 'true' ? 'Image removed from private test storage.' : 'Image removed from the gallery.'
+        if (retentionActive(env)) await retentionRead(env, '/remove?id=' + removeId, { method: 'DELETE' })
+        else await store.delete(keyFor(removeId))
+        content = 'Image removed from Embers.'
         if (fromMessage && selected && guard && env.EMBERS_RESET_REACTIONS === 'true') {
           let reset = false
           if (await resetFlame(selected.id, env)) {
@@ -662,14 +762,14 @@ export default {
         }
         if (request.method === 'GET' && (pathname === '/api/embers' || pathname.startsWith('/media/'))
             && await canReadPreview(request, env)) {
-          return pathname === '/api/embers' ? await gallery(env) : await media(request, env, pathname.slice(7))
+          return pathname === '/api/embers' ? await gallery(env, new URL(request.url).searchParams.get('before')) : await media(request, env, pathname.slice(7))
         }
         return json({ error: 'The test environment is private.' }, 404)
       }
       if (pathname === '/api/bonfire') return request.method === 'GET'
         ? await bonfire(request, env) : json({ error: 'Method not allowed.' }, 405)
       if (pathname === '/api/embers') return request.method === 'GET'
-        ? await gallery(env) : json({ error: 'Method not allowed.' }, 405)
+        ? await gallery(env, new URL(request.url).searchParams.get('before')) : json({ error: 'Method not allowed.' }, 405)
       if (pathname.startsWith('/media/')) return ['GET', 'HEAD'].includes(request.method)
         ? await media(request, env, pathname.slice(7)) : json({ error: 'Method not allowed.' }, 405)
       if (pathname.startsWith('/api/')) return json({ error: 'Not found.' }, 404)

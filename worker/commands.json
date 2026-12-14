@@ -7,7 +7,7 @@
       {
         "type": 11,
         "name": "image",
-        "description": "The PNG, JPEG or WebP image to add (up to 700 KB in the private test).",
+        "description": "The PNG, JPEG or WebP image to add (up to 20 MB with automatic optimisation).",
         "required": true
       },
       {

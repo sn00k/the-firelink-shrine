@@ -1,0 +1,11 @@
+{
+  "name": "firelink-retention-local",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": false,
+  "preview_urls": false,
+  "kv_namespaces": [{ "binding": "EMBERS_KV", "id": "00000000000000000000000000000001" }],
+  "durable_objects": { "bindings": [{ "name": "EMBERS_RETENTION", "class_name": "EmbersRetention" }] },
+  "migrations": [{ "tag": "embers-retention-v1", "new_sqlite_classes": ["EmbersRetention"] }],
+  "vars": { "TEST_ONLY": "true", "EMBERS_RETENTION_MODE": "pause" }
+}

@@ -34,7 +34,7 @@ Keep Discord IDs as strings. Direct unauthenticated requests to the Worker galle
 
 ## How Embers works
 
-- A Keeper's 🔥 copies the first eligible attachment from an ordinary Discord post. The scan considers the most recent 25 posts in `#embers`, no older than seven days. The Worker checks the attachment is from Discord and accepts only PNG, JPEG or WebP of up to 700 KB in the current KV setup.
+- A Keeper's 🔥 copies the first eligible attachment from an ordinary Discord post. The scan considers the most recent 25 posts in `#embers`, no older than seven days. The Worker checks the attachment is from Discord and accepts only PNG, JPEG or WebP, up to 20 MB with the Images binding or 1 MB without it. An authorised flame on a post with only oversized images gets one reply pointing to the site optimiser.
 - A separate `Caption:` line becomes the gallery caption, up to 140 characters. Other chat text and the attachment's alt text are not copied. Use the site optimiser to reduce file size and avoid publishing unwanted original image metadata.
 - 📌 pins an image already published via 🔥. Removing the last approved 📌 returns the image to Latest Embers, without deleting it. The site shows up to six pins and reveals the latest images six at a time.
 - Use `/ember-remove` with the ID from the bot, or **Remove from Embers** on the original Discord message. Removing the post or its 🔥 reaction alone does not delete the website copy. If clearing 🔥 is enabled, the message command clears only that emoji on the selected post. If clearing fails, the Worker keeps the image removed and blocks automatic re-publication from the existing reactions.
@@ -54,3 +54,19 @@ npm run typecheck
 ```
 
 The tests cover signed Discord commands, role checks, image limits, pinning and removal, event filtering and the public read-only proxy. After a live deployment, test an approved 🔥, 📌 and removal in Discord, and verify that the site loads without sign-in while direct bot data routes remain private.
+
+### Automatic image optimisation
+
+Bind Cloudflare Images to the Worker as `IMAGES` to accept PNG, JPEG or WebP originals up to 20 MB from Discord. Files at or below 1 MB are kept as-is. Larger files are encoded as WebP, at most 2048 px on the longest edge and at most 2 MB. Original attachments remain in Discord. Without the binding, the existing 1 MB direct-upload limit applies. The guild site’s **Optimise an Image** tool is the manual fallback.
+
+### Gallery retention
+
+When the SQLite retention binding is active, Embers uses an 850 MB budget for
+its gallery copies instead of an image-count limit. A new copy can evict the
+oldest unpinned gallery copies only if it would otherwise exceed that budget.
+Pictures already pinned in Embers are protected. Discord posts, attachments
+and reactions are not deleted by automatic retention.
+
+The [retention rollout](RETENTION-ROLLOUT.md) explains the paused migration,
+review mode and recovery. Without the active binding, the legacy storage
+keeps its existing 200-image guard.

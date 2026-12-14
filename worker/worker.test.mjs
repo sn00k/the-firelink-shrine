@@ -140,12 +140,12 @@ test('larger, foreign and disguised attachments never reach R2', async (t) => {
     return Promise.resolve(new Response('<svg>this is not really a PNG</svg>'))
   })
   const config = { ...env, EMBERS: gallery() }
-  for (const file of [{ size: 10_000_001 }, { size: 700_001 }, { url: 'https://cdn.discordapp.com.attacker.test/attachments/1' }, {}]) {
+  for (const file of [{ size: 20_000_001 }, { size: 1_000_001 }, { url: 'https://cdn.discordapp.com.attacker.test/attachments/1' }, {}]) {
     const [, reply] = await feed(command(add(file)), config)
     if (reply.type === 4) messages.push(reply.data.content)
   }
-  assert.match(messages[0], /10 MB/)
-  assert.match(messages[1], /700 KB/)
+  assert.match(messages[0], /20 MB/)
+  assert.match(messages[1], /1 MB/)
   assert.match(messages[2], /from Discord/)
   assert.match(messages[3], /PNG/)
   assert.equal(downloads, 1)
@@ -153,7 +153,7 @@ test('larger, foreign and disguised attachments never reach R2', async (t) => {
 })
 
 test('Images binding streams a larger upload and R2 receives only the small WebP', async (t) => {
-  const screenshot = Buffer.alloc(800_000)
+  const screenshot = Buffer.alloc(20_000_000)
   png.copy(screenshot)
   const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64')
   const messages = []
@@ -168,9 +168,9 @@ test('Images binding streams a larger upload and R2 receives only the small WebP
   const config = { ...env, EMBERS: gallery(), IMAGES: {
     input(stream) {
       return { transform(transform) {
-        assert.deepEqual(transform, { width: 1440, height: 1440, fit: 'scale-down' })
+        assert.deepEqual(transform, { width: 2048, height: 2048, fit: 'scale-down' })
         return { async output(options) {
-          assert.deepEqual(options, { format: 'image/webp', quality: 72, anim: false })
+          assert.deepEqual(options, { format: 'image/webp', quality: 82, anim: false })
           const received = Buffer.from(await new Response(stream).arrayBuffer())
           assert.deepEqual(received, screenshot)
           return { response: () => new Response(webp) }
@@ -185,6 +185,33 @@ test('Images binding streams a larger upload and R2 receives only the small WebP
   const response = await dispatch(items[0].src, config)
   assert.equal(response.headers.get('content-type'), 'image/webp')
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), webp)
+})
+
+
+test('rejects transformed output above 2 MB without storing the original', async (t) => {
+  const output = Buffer.alloc(2_000_001)
+  output.write('RIFF', 0)
+  output.write('WEBP', 8)
+  const replies = []
+  t.mock.method(globalThis, 'fetch', (link, init) => {
+    if (init.method === 'PATCH') {
+      replies.push(JSON.parse(init.body).content)
+      return Promise.resolve(Response.json({}))
+    }
+    assert.equal(String(link), url)
+    return Promise.resolve(new Response(png))
+  })
+  const config = { ...env, EMBERS: gallery(), IMAGES: {
+    input(stream) {
+      return { transform() { return { async output() {
+        await new Response(stream).arrayBuffer()
+        return { response: () => new Response(output) }
+      } } } }
+    },
+  } }
+  await feed(command(add({ size: 1_000_001 })), config)
+  assert.match(replies[0], /over 2 MB.*Optimise an Image/)
+  assert.deepEqual(await (await dispatch('/api/embers', config)).json(), { items: [] })
 })
 
 test('private KV staging: keeper saves and removes, but direct reads are blocked', async (t) => {
@@ -212,7 +239,7 @@ test('private KV staging: keeper saves and removes, but direct reads are blocked
   assert.equal((await feed(command(add(), { ...tester, channel_id: guild }), config))[1].type, 4)
   assert.equal((await feed(command(add(), tester), config))[1].type, 5)
   assert.equal(values.size, 1)
-  assert.deepEqual([...values.values()][0].metadata, { mime: 'image/png', caption: 'Rätt eld.' })
+  assert.deepEqual([...values.values()][0].metadata, { mime: 'image/png', caption: 'Rätt eld.', size: png.length })
   assert.match(messages.at(-1), /private test storage/)
   const id = deliveryMillis + '-' + interactionID
   for (const path of ['/', '/api/embers', '/api/bonfire', '/media/' + id]) {
@@ -276,7 +303,7 @@ test('private Site proxy reads only authenticated gallery and media, and sees de
   assert.equal((await dispatch('/api/embers', config)).status,404)
   assert.equal((await dispatch('/media/'+id, config)).status,404)
   assert.equal((await proxy('/api/embers',false)).status,404)
-  assert.equal((await proxy('/api/embers',true,'y'.repeat(43))).status,503)
+  assert.equal((await proxy('/api/embers',true,'y'.repeat(43))).status,404)
   const items = (await (await proxy('/api/embers')).json()).items
   assert.deepEqual(items.map(i=>i.caption),['Test upload'])
   assert.match((await proxy(items[0].src)).headers.get('cache-control'), /no-store/)
@@ -390,7 +417,7 @@ test('only an authorised flame adds a channel image; context removal blocks auto
   assert.equal((await items()).length,1)
   const reset = {...cfg, EMBERS_RESET_REACTIONS:'true'}
   assert.equal((await feed(command(data),reset))[1].type,5)
-  assert.match(replies.at(-1), /removed from private test storage.*stays blocked/)
+  assert.match(replies.at(-1), /Image removed from Embers\..*stays blocked/)
   assert.equal((await items()).length,0)
   await tick()
   assert.equal((await items()).length,0)
@@ -589,4 +616,62 @@ test('busy scheduled runs reserve pin capacity and stop under the Free external 
   await scan
   assert.ok(network.mock.callCount() > 25)
   assert.ok(network.mock.callCount() <= 32)
+})
+
+test('1 MB attachment boundary and a role-gated size warning that survives another scan', async (t) => {
+  const values = new Map(), posts = [], downloads = []
+  const visitor = '100000000000000015', keeper = '100000000000000014', keeper2 = '100000000000000016'
+  const id = (n) => String(BigInt(interactionID) + BigInt(n))
+  const mkFile = (n, size) => ({ id:id(n), size, url:'https://cdn.discordapp.com/attachments/' + channel + '/' + id(n) + '/x.png', content_type:'image/png' })
+  const exact = mkFile(10, 1_000_000), oversize = mkFile(11, 1_000_001), small = mkFile(12, 1000)
+  const msg = (n, attachments) => ({id:id(n), channel_id:channel, author:{id:visitor}, attachments,
+    reactions:[{emoji:{name:'🔥',id:null}}]})
+  const messages = [msg(0,[oversize]),msg(1,[exact]),msg(2,[oversize,small]),msg(3,[oversize])]
+  const store = {
+    get: async k => values.get(k)?.value ?? null,
+    put: async (k,v,o) => values.set(k,{ value:v, metadata:o?.metadata, expirationTtl:o?.expirationTtl }),
+    list: async ({prefix}) => ({keys:[...values].filter(([k])=>k.startsWith(prefix)).map(([name,v])=>({name,metadata:v.metadata})),list_complete:true}),
+    getWithMetadata: async k=>values.has(k)?{value:new Response(values.get(k).value).body,metadata:values.get(k).metadata}:{value:null},
+    delete: async k=>values.delete(k),
+  }
+  let failOnce = true
+  const toFull = new Uint8Array(1_000_000); toFull.set(png)
+  t.mock.method(globalThis,'fetch',(link, init={})=>{
+    if (init.method==='POST') {
+      const body=JSON.parse(init.body)
+      posts.push(body)
+      if (failOnce) { failOnce=false;return Promise.resolve(new Response(null,{status:429})) }
+      return Promise.resolve(Response.json({}))
+    }
+    if (link.endsWith('/messages?limit=25')) return Promise.resolve(Response.json(messages))
+    if (link.includes('/reactions/')) return Promise.resolve(Response.json(link.includes('/messages/'+id(3)+'/') ? [{id:visitor}] : [{id:keeper},{id:keeper2}]))
+    if (link.includes('/members/')) return Promise.resolve(Response.json({roles:(link.endsWith(keeper)||link.endsWith(keeper2))?[role]:[]}))
+    if (link===exact.url || link===small.url) {
+      downloads.push(link)
+      return Promise.resolve(new Response(link===exact.url?toFull:png))
+    }
+    throw Error('Unexpected HTTP request')
+  })
+  const cfg = {...env, EMBERS_KV:store, DISCORD_EMBERS_CHANNEL_ID:channel, EMBERS_REACTIONS_ENABLED:'true', EMBERS_REACTIONS_NOT_BEFORE:String(deliveryMillis-1000)}
+  async function tick() {
+    let run
+    worker.scheduled({},cfg,{waitUntil(p){run=p}})
+    return run
+  }
+  await tick()
+  assert.equal(values.has('warned-size/'+id(0)),false)
+  await tick()
+  assert.ok(values.get('warned-size/'+id(0)).expirationTtl >= 7*86400)
+  await tick()
+  assert.deepEqual(downloads,[exact.url,small.url])
+  assert.equal(posts.length,2) // one rejected attempt, then a confirmed warning
+  for (const body of posts) {
+    assert.equal(body.message_reference.message_id,id(0))
+    assert.deepEqual(body.allowed_mentions,{parse:[],replied_user:false})
+    assert.match(body.content,/1 MB max/)
+    assert.match(body.content,/Optimise an Image.*https:\/\/firelink\.robins\.nu/)
+    assert.ok(body.enforce_nonce && body.nonce.length<=25)
+  }
+  assert.equal(posts[0].nonce,posts[1].nonce)
+  assert.equal([...values.keys()].filter(k=>k.startsWith('published/')).length,2)
 })

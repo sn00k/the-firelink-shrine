@@ -55,3 +55,37 @@ test('public mode permits only opt-in reads; rejected media IDs and writes never
   assert.deepEqual(calls,['/api/embers',actual,'/api/bonfire'])
   assert.ok([...cache.entries.values()].every(res=>res.headers.get('cache-control')==='public, max-age=30'))
 })
+
+test('older gallery pages and their media are only fetched with signed references', async () => {
+  const paths = []
+  const older = '1797180558000-1581711640397881529'
+  const olderMedia = '/media/' + older
+  const get = path => serveGallery(new Request(origin + path), publicData, async url => {
+    const target = new URL(url)
+    paths.push(target.pathname + target.search)
+    if (target.pathname === '/api/embers' && !target.search) {
+      return Response.json({ items: [{ id: known, pinned: true }], nextCursor: known })
+    }
+    if (target.pathname === '/api/embers' && target.search === '?before=' + known) {
+      return Response.json({ items: [{ id: older, caption: 'Older ember' }, { id: known, pinned: true }] })
+    }
+    if (target.pathname === olderMedia) return new Response('image', { headers: { 'content-type': 'image/webp' } })
+    return new Response(null, { status: 404 })
+  }, undefined, cache)
+  const cache = caches()
+  const first = await (await get('/api/embers')).json()
+  assert.match(first.nextCursor, new RegExp('^' + known + '\\.[0-9a-f]{64}$'))
+  assert.match(first.items[0].src, /\?v=[0-9a-f]{64}$/)
+  assert.equal((await get('/api/embers?before=' + known)).status, 404)
+  assert.equal((await get('/api/embers?before=' + first.nextCursor + '.extra')).status, 404)
+  assert.equal((await get(olderMedia)).status, 404)
+  assert.deepEqual(paths, ['/api/embers'])
+  const olderPage = await (await get('/api/embers?before=' + first.nextCursor)).json()
+  assert.equal(olderPage.nextCursor, undefined)
+  assert.equal(olderPage.items.length, 1)
+  assert.equal(olderPage.items[0].id, older)
+  const asset = olderPage.items[0].src
+  assert.equal((await get(asset.replace(older, known))).status, 404)
+  assert.equal(await (await get(asset)).text(), 'image')
+  assert.deepEqual(paths, ['/api/embers', '/api/embers?before=' + known, olderMedia])
+})
