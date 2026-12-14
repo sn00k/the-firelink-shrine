@@ -1,0 +1,24 @@
+{
+  "name": "firelink-shrine-test",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-12",
+  "workers_dev": true,
+  "preview_urls": false,
+  "kv_namespaces": [{ "binding": "EMBERS_KV", "id": "<private-test-kv-id>" }],
+  "vars": {
+    "TEST_ONLY": "true",
+    "DISCORD_APPLICATION_ID": "",
+    "DISCORD_PUBLIC_KEY": "",
+    "DISCORD_GUILD_ID": "",
+    "DISCORD_CHANNEL_ID": "",
+    "DISCORD_ALLOWED_ROLE_IDS": "",
+    "DISCORD_EMBERS_CHANNEL_ID": "",
+    "PREVIEW_READ_KEY_SHA256": "",
+    "EMBERS_REACTIONS_NOT_BEFORE": "",
+    "EMBERS_REACTIONS_ENABLED": "false",
+    "EMBERS_PINNING_ENABLED": "false",
+    "EMBERS_RESET_REACTIONS": "false",
+    "EMBERS_CONFIRM_PUBLICATION": "false",
+    "BONFIRE_PREVIEW_ENABLED": "false"
+  }
+}

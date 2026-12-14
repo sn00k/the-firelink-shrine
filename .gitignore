@@ -1,0 +1,19 @@
+node_modules/
+.nuxt/
+.output/
+.nitro/
+.wrangler/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
+dist
+dist-bot/
+
+wrangler.jsonc
+
+# Local ChatGPT Sites project binding
+.openai/hosting.json

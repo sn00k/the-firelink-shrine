@@ -1,0 +1,42 @@
+[
+  {
+    "type": 1,
+    "name": "ember",
+    "description": "Add an image to Embers.",
+    "options": [
+      {
+        "type": 11,
+        "name": "image",
+        "description": "The PNG, JPEG or WebP image to add (up to 700 KB in the private test).",
+        "required": true
+      },
+      {
+        "type": 3,
+        "name": "caption",
+        "description": "Optional caption shown with the image when published.",
+        "max_length": 140,
+        "required": false
+      }
+    ]
+  },
+  {
+    "type": 1,
+    "name": "ember-remove",
+    "description": "Remove an image from Embers.",
+    "options": [
+      {
+        "type": 3,
+        "name": "id",
+        "description": "The image ID from the bot confirmation.",
+        "required": true,
+        "min_length": 31,
+        "max_length": 34
+      }
+    ]
+  },
+  {
+    "type": 3,
+    "name": "Remove from Embers",
+    "default_member_permissions": "0"
+  }
+]
