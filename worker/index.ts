@@ -1,6 +1,7 @@
 export { EmbersRetention } from './retention-object.ts'
 import type { Entry as RetentionEntry } from './retention-coordinator.ts'
 import { defaultEdgeCache } from './cache.ts'
+import { mergeBonfireEvents, readRaidEvents } from './raid-helper.ts'
 import type {
   DiscordAttachment, DiscordChannel, DiscordCommand, DiscordInteraction, DiscordMember, DiscordMessage,
   DiscordScheduledEvent, DiscordUser, ImageMime, ImageStorage, WorkerContext, WorkerEnv,
@@ -117,23 +118,20 @@ async function privateVoiceLabel(event: DiscordScheduledEvent, env: WorkerEnv) {
 async function bonfire(request: Request, env: WorkerEnv) {
   const empty = () => json({ event: null, upcoming: [] }, 503)
   if (!isID(env.DISCORD_GUILD_ID) || !env.DISCORD_BOT_TOKEN) return empty()
-  const key = new Request(new URL('/_firelink-cache/bonfire-v7/' + env.DISCORD_GUILD_ID, request.url))
+  const key = new Request(new URL('/_firelink-cache/bonfire-v8/' + env.DISCORD_GUILD_ID + '/' + (isID(env.RAID_SIGNUP_CHANNEL_ID) ? env.RAID_SIGNUP_CHANNEL_ID : 'disabled'), request.url))
   const cache = defaultEdgeCache()
   try {
     const cached = await cache?.match(key)
     if (cached) return json(await cached.json())
   } catch { /* optional cache */ }
-  let raw: unknown
-  try {
-    const response = await fetch(API + '/guilds/' + env.DISCORD_GUILD_ID + '/scheduled-events?with_user_count=false', {
-      headers: { authorization: 'Bot ' + env.DISCORD_BOT_TOKEN }, signal: AbortSignal.timeout(3500),
-    })
-    if (!response.ok) return empty()
-    raw = await response.json()
-  } catch { return empty() }
-  if (!Array.isArray(raw)) return empty()
   const now = Date.now()
-  const eligible = (raw as DiscordScheduledEvent[]).filter((x) => x?.status === 1 && isID(x.id)
+  const guild = env.DISCORD_GUILD_ID
+  const [raw, raids] = await Promise.all([
+    guildGet<unknown>('/guilds/' + guild + '/scheduled-events?with_user_count=false', env),
+    readRaidEvents(guild, env.RAID_SIGNUP_CHANNEL_ID, path => guildGet(path, env), now),
+  ])
+  if (!Array.isArray(raw) && !raids.length) return empty()
+  const eligible = (Array.isArray(raw) ? raw as DiscordScheduledEvent[] : []).filter((x) => x?.status === 1 && isID(x.id)
     && typeof x.name === 'string' && /^Web:\s*\S/i.test(x.name)
     && typeof x.scheduled_start_time === 'string' && Date.parse(x.scheduled_start_time) >= now)
     .sort((a, b) => Date.parse(a.scheduled_start_time) - Date.parse(b.scheduled_start_time) || a.id.localeCompare(b.id)).slice(0, 3)
@@ -154,7 +152,8 @@ async function bonfire(request: Request, env: WorkerEnv) {
       kind: next.entity_type === 1 ? 'Stage' : next.entity_type === 2 ? 'Voice channel' : 'Guild event',
     }
   }))
-  const payload = { event: events[0] ?? null, upcoming: events.slice(1) }
+  const merged = mergeBonfireEvents(events, raids)
+  const payload = { event: merged[0] ?? null, upcoming: merged.slice(1).map(({ description: _description, ...event }) => event) }
   try {
     await cache?.put(key, Response.json(payload, { headers: { 'cache-control': 'public, max-age=60' } }))
   } catch { /* optional cache */ }

@@ -70,3 +70,19 @@ and reactions are not deleted by automatic retention.
 The [retention rollout](RETENTION-ROLLOUT.md) explains the paused migration,
 review mode and recovery. Without the active binding, the legacy storage
 keeps its existing 200-image guard.
+
+## Raid sign-ups on The Bonfire
+
+Optional `RAID_SIGNUP_CHANNEL_ID` enables Raid-Helper discovery in one approved guild text
+channel. Keep it unset until the guild has selected a channel whose raid titles and
+aggregate signup counts may be shown on the public site. Firelink Keeper needs
+View Channel and Read Message History on that channel. It makes no Discord or
+Raid-Helper writes and does not require a separate Raid-Helper API key.
+
+Discovery reads the newest 30 channel messages and requests at most 20 matching
+Raid-Helper events. It uses only messages authored by the official Raid-Helper bot
+and verifies the event's guild, channel, and message IDs before publication. Keep
+the channel dedicated to raid signup posts. The public response exposes aggregate class, specialization, role, and
+Bench, Late, and Tentative counts plus the Discord signup link, not raw signups, names, member IDs, or the
+Raid-Helper description. Existing Discord scheduled events still opt in with
+`Web:` and share the same chronological three-card limit.

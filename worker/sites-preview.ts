@@ -90,15 +90,51 @@ async function readUpstream(path: string, key: string, publicRead: boolean, send
       if (resp.status === 404) return notFound()
       if (!resp.ok) return Response.json({ event: null }, { status: 503, headers: clean })
       const { event, upcoming } = await resp.json() as { event?: BonfireEvent | null, upcoming?: BonfireEvent[] }
+      const raidClasses = new Set(['Death Knight', 'Demon Hunter', 'Druid', 'Evoker', 'Hunter', 'Mage', 'Monk', 'Paladin', 'Priest', 'Rogue', 'Shaman', 'Warlock', 'Warrior'])
+      const raidRoles = ['Tanks', 'Healers', 'Melee', 'Ranged']
+      const icon = (value: unknown) => typeof value === 'string' && /^\d{17,20}$/.test(value) ? { iconId: value } : {}
+      const validCount = (value: unknown, minimum = 1) => typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= 500
+      const raidPath = /^https:\/\/discord\.com\/channels\/\d{17,20}\/\d{17,20}\/\d{17,20}$/
+      const nativePath = /^https:\/\/discord\.com\/events\/\d{17,20}\/\d{17,20}$/
       const sanitize = (event: BonfireEvent | null | undefined, includeDescription = false) => event && typeof event.title === 'string' && event.title.trim()
         && typeof event.startsAt === 'string' && Number.isFinite(Date.parse(event.startsAt))
-        && typeof event.url === 'string' && /^https:\/\/discord\.com\/events\/\d{17,20}\/\d{17,20}$/.test(event.url) ? {
+        && typeof event.url === 'string'
+        && (event.source === 'raid-helper' ? raidPath : nativePath).test(event.url) ? {
         title: event.title.slice(0, 100), startsAt: event.startsAt, url: event.url,
         ...(typeof event.endsAt === 'string' && Date.parse(event.endsAt) > Date.parse(event.startsAt) ? { endsAt: event.endsAt } : {}),
-        ...(includeDescription && typeof event.description === 'string' && event.description.trim()
-          ? { description: event.description.trim().slice(0, 1000) } : {}),
-        ...(typeof event.location === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ,’'()–-]{0,59}$/u.test(event.location)
-          ? { location: publicRead && /^Voice [–-] /i.test(event.location) ? 'Discord voice' : event.location } : {}),
+        ...(event.source === 'raid-helper' ? {
+          source: 'raid-helper',
+          ...(Array.isArray(event.classes) ? {
+            classes: event.classes.slice(0, 13).filter(row => row && raidClasses.has(row.name) && validCount(row.count))
+              .map(row => ({
+                name: row.name, count: row.count, ...icon(row.iconId),
+                ...(Array.isArray(row.specs) ? {
+                  specs: row.specs.slice(0, 8).filter(spec => spec && typeof spec.name === 'string'
+                    && /^[A-Za-z][A-Za-z0-9 '’-]{0,31}$/.test(spec.name)
+                    && validCount(spec.count) && spec.count <= row.count)
+                    .map(spec => ({ name: spec.name, count: spec.count, ...icon(spec.iconId) })),
+                } : {}),
+              })),
+          } : {}),
+          ...(validCount(event.confirmedCount, 0) ? { confirmedCount: event.confirmedCount } : {}),
+          ...(Array.isArray(event.statuses) ? {
+            statuses: ['Bench', 'Late', 'Tentative'].flatMap(name => {
+              const status = event.statuses?.slice(0, 6).find(row => row && row.name === name && validCount(row.count))
+              return status ? [{ name, count: status.count, ...icon(status.iconId) }] : []
+            }),
+          } : {}),
+          ...(Array.isArray(event.roles) ? {
+            roles: raidRoles.flatMap(name => {
+              const role = event.roles?.slice(0, 6).find(row => row && row.name === name && validCount(row.count, 0))
+              return role ? [{ name, count: role.count, ...icon(role.iconId) }] : []
+            }),
+          } : {}),
+        } : {
+          ...(includeDescription && typeof event.description === 'string' && event.description.trim()
+            ? { description: event.description.trim().slice(0, 1000) } : {}),
+          ...(typeof event.location === 'string' && /^[\p{L}\p{N}][\p{L}\p{N} ,’'()–-]{0,59}$/u.test(event.location)
+            ? { location: publicRead && /^Voice [–-] /i.test(event.location) ? 'Discord voice' : event.location } : {}),
+        }),
       } : null
       return Response.json({
         event: sanitize(event, true),

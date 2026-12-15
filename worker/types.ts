@@ -53,6 +53,7 @@ export interface WorkerEnv {
   EMBERS_PINNING_ENABLED?: string
   EMBERS_RESET_REACTIONS?: string
   BONFIRE_PREVIEW_ENABLED?: string
+  RAID_SIGNUP_CHANNEL_ID?: string
   TEST_ONLY?: string
   PREVIEW_READ_KEY_SHA256?: string
 }
@@ -113,7 +114,16 @@ export interface EmberItem {
   createdAt: string
   pinned?: boolean
 }
+export type SignupCount = { name: string; count: number; iconId?: string }
+export type ClassCount = SignupCount & { specs?: SignupCount[] }
+export type RaidRoleCount = SignupCount & { name: 'Tanks' | 'Healers' | 'Melee' | 'Ranged' }
+export type RaidStatusCount = SignupCount & { name: 'Bench' | 'Late' | 'Tentative' }
 export interface BonfireEvent {
+  source?: 'raid-helper'
+  classes?: ClassCount[]
+  roles?: RaidRoleCount[]
+  statuses?: RaidStatusCount[]
+  confirmedCount?: number
   title: string
   startsAt: string
   url: string

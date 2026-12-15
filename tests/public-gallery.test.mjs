@@ -89,3 +89,35 @@ test('older gallery pages and their media are only fetched with signed reference
   assert.equal(await (await get(asset)).text(), 'image')
   assert.deepEqual(paths, ['/api/embers', '/api/embers?before=' + known, olderMedia])
 })
+test('raid cards can link directly to the signup message without exposing its roster or description', async () => {
+  const url = 'https://discord.com/channels/100000000000000001/100000000000000002/100000000000000003'
+  const fake = { title:'Mount Hyjal',startsAt:today,url,source:'raid-helper', description:'private text',
+    signUps:[{ name:'Player' }], classes:[{name:'Mage',count:2,userId:'secret'}, {name:'Not a class',count:1}] }
+  const resp = await serveGallery(new Request(origin+'/api/bonfire'), publicData, async()=>Response.json({
+    event:fake,upcoming:[{...fake,url:'https://example.test/raid'}],
+  }), undefined, caches())
+  const { event, upcoming } = await resp.json()
+  assert.deepEqual(event,{title:'Mount Hyjal',startsAt:today,url,source:'raid-helper',classes:[{name:'Mage',count:2}]})
+  assert.deepEqual(upcoming,[])
+})
+
+test('raid composition exposes only validated aggregate roles, specs and icon IDs', async () => {
+  const url = 'https://discord.com/channels/100000000000000001/100000000000000002/100000000000000003'
+  const fake = { title:'Mount Hyjal', startsAt:today, url, source:'raid-helper', confirmedCount:2,
+    statuses:[{name:'Late',count:1,userId:'secret'},{name:'Bench',count:2,iconId:'123456789012345678'},
+      {name:'Tentative',count:0},{name:'Absence',count:9}],
+    roles:[{name:'Tanks',count:0,userId:'secret'}, {name:'Ranged',count:2,iconId:'592446395596931072'},
+      {name:'Dps',count:2}, {name:'Melee',count:-1}],
+    classes:[{name:'Mage',count:2,iconId:'579532030161977355',specs:[
+      {name:'Arcane',count:1,iconId:'637564231545389056',userId:'secret'},
+      {name:'Frost',count:1,iconId:'https://example.test/a'}, {name:'Fire',count:3},
+      {name:'<script>',count:1}]}] }
+  const resp = await serveGallery(new Request(origin+'/api/bonfire'), publicData,
+    async()=>Response.json({event:fake}), undefined, caches())
+  const { event } = await resp.json()
+  assert.deepEqual(event,{title:'Mount Hyjal',startsAt:today,url,source:'raid-helper',confirmedCount:2,
+    statuses:[{name:'Bench',count:2,iconId:'123456789012345678'},{name:'Late',count:1}],
+    roles:[{name:'Tanks',count:0},{name:'Ranged',count:2,iconId:'592446395596931072'}],
+    classes:[{name:'Mage',count:2,iconId:'579532030161977355',specs:[
+      {name:'Arcane',count:1,iconId:'637564231545389056'},{name:'Frost',count:1}]}]})
+})
