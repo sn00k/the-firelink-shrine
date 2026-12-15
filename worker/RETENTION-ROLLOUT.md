@@ -1,10 +1,14 @@
-# Byte-budget retention (not enabled in production)
+# Byte-budget retention rollout
 
-The target is 850,000,000 bytes for the gallery's image blobs. It is not a
-claim that the Cloudflare account as a whole remains below that number. Fully
-validated uploads must reach the catalog before deletion can run; pins and the
-Discord original must survive automatic eviction. The current Worker does not
-evict on this threshold.
+When the SQLite retention binding is configured and the Worker is in
+`active` mode, the budget is 850,000,000 bytes for the gallery's image blobs.
+This is not a limit on the Cloudflare account's total storage. A validated
+new upload can evict the oldest unpinned gallery copies only if it would
+exceed the budget. Pins and Discord originals are protected. The legacy
+storage path keeps its separate image-count guard.
+
+Use this checklist for a migration from legacy storage, not for routine
+redeploys of an already active catalog.
 
 ## Required production wiring
 
