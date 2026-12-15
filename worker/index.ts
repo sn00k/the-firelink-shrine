@@ -118,7 +118,7 @@ async function privateVoiceLabel(event: DiscordScheduledEvent, env: WorkerEnv) {
 async function bonfire(request: Request, env: WorkerEnv) {
   const empty = () => json({ event: null, upcoming: [] }, 503)
   if (!isID(env.DISCORD_GUILD_ID) || !env.DISCORD_BOT_TOKEN) return empty()
-  const key = new Request(new URL('/_firelink-cache/bonfire-v8/' + env.DISCORD_GUILD_ID + '/' + (isID(env.RAID_SIGNUP_CHANNEL_ID) ? env.RAID_SIGNUP_CHANNEL_ID : 'disabled'), request.url))
+  const key = new Request(new URL('/_firelink-cache/bonfire-v9/' + env.DISCORD_GUILD_ID + '/' + (isID(env.RAID_SIGNUP_CHANNEL_ID) ? env.RAID_SIGNUP_CHANNEL_ID : 'disabled'), request.url))
   const cache = defaultEdgeCache()
   try {
     const cached = await cache?.match(key)

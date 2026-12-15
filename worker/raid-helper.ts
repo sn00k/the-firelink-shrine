@@ -24,6 +24,29 @@ const specsByClass: Record<string, string[]> = {
 }
 const roles = ['Tanks', 'Healers', 'Melee', 'Ranged'] as const
 const roleNames = { tank: 'Tanks', tanks: 'Tanks', healer: 'Healers', healers: 'Healers', melee: 'Melee', ranged: 'Ranged' } as const
+// WoW: Forever (R) is role-first. Some spec names occur in multiple classes;
+// use the role slot and, for duplicate labels, the template's exact emoji.
+const foreverRoleSpecs: Record<string, readonly [string, string, string?]> = {
+  'tank/protection': ['Warrior', 'Protection', '637564444834136065'],
+  'tank/protection1': ['Paladin', 'Protection', '637564297647489034'],
+  'tank/guardian': ['Druid', 'Guardian'],
+  'melee/arms': ['Warrior', 'Arms'], 'melee/fury': ['Warrior', 'Fury'],
+  'melee/retribution': ['Paladin', 'Retribution'], 'melee/feral': ['Druid', 'Feral'],
+  'melee/assassination': ['Rogue', 'Assassination'], 'melee/combat': ['Rogue', 'Combat'],
+  'melee/subtlety': ['Rogue', 'Subtlety'], 'melee/survival': ['Hunter', 'Survival'],
+  'melee/enhancement': ['Shaman', 'Enhancement'],
+  'ranged/arcane': ['Mage', 'Arcane'], 'ranged/fire': ['Mage', 'Fire'], 'ranged/frost': ['Mage', 'Frost'],
+  'ranged/affliction': ['Warlock', 'Affliction'], 'ranged/demonology': ['Warlock', 'Demonology'],
+  'ranged/destruction': ['Warlock', 'Destruction'], 'ranged/beastmastery': ['Hunter', 'Beast Mastery'],
+  'ranged/beast mastery': ['Hunter', 'Beast Mastery'], 'ranged/marksmanship': ['Hunter', 'Marksmanship'],
+  'ranged/balance': ['Druid', 'Balance'], 'ranged/shadow': ['Priest', 'Shadow'],
+  'ranged/smite': ['Priest', 'Smite'], 'ranged/elemental': ['Shaman', 'Elemental'],
+  'healer/discipline': ['Priest', 'Discipline'],
+  'healer/holy': ['Priest', 'Holy', '637564323530539019'],
+  'healer/holy1': ['Paladin', 'Holy', '637564297622454272'],
+  'healer/restoration': ['Druid', 'Restoration', '637564172007112723'],
+  'healer/restoration1': ['Shaman', 'Restoration', '637564379847458846'],
+}
 type Role = typeof roles[number]
 const normalized = (name: unknown) => typeof name === 'string' ? name.trim().toLowerCase() : ''
 const roleName = (name: unknown): Role | undefined => {
@@ -52,11 +75,12 @@ function signupStatus(row: Record<string, unknown>): SignupStatus | undefined {
   if (values.includes('absence')) return 'Absence'
   return statuses.find(name => values.includes(normalized(name)))
 }
-export function summariseRaidSignups(raw: unknown, classTemplate: unknown, roleTemplate: unknown) {
+export function summariseRaidSignups(raw: unknown, classTemplate: unknown, roleTemplate: unknown, templateId?: unknown) {
   if (!Array.isArray(raw)) return
   const meta = new Map(templateRows(classTemplate).map(row => [normalized(row.name ?? row.cName ?? row.className), row]))
+  const roleFirst = templateId === 'wowforever'
   const roleMeta = new Map(templateRows(roleTemplate).map(row => [roleName(row.name ?? row.cName ?? row.roleName), row]))
-  const counts = new Map<string, { count: number; specs: Map<string, number> }>()
+  const counts = new Map<string, { count: number; specs: Map<string, { count: number; iconId?: string }> }>()
   const roleCounts = new Map<Role, number>()
   const seen = new Set<string>()
   const rows = raw.slice(0, 500).flatMap(value => {
@@ -74,27 +98,38 @@ export function summariseRaidSignups(raw: unknown, classTemplate: unknown, roleT
   const statusCounts = new Map<SignupStatus, number>()
   for (const status of statusByUser.values()) statusCounts.set(status, (statusCounts.get(status) ?? 0) + 1)
   for (const { row, id } of rows) {
-    const name = classes.get(normalized(row.className))
-    if (!name || row.status !== 'primary' || statusByUser.has(id) || seen.has(id)) continue
+    if (row.status !== 'primary' || statusByUser.has(id) || seen.has(id)) continue
+    const slot = normalized(row.className)
+    const specKey = normalized(row.specName)
+    const roleSlot = roleFirst ? roleName(slot) : undefined
+    const role = roleSlot ?? roleName(row.roleName)
+    const specMetadata = templateRows(meta.get(slot)?.specs ?? meta.get(slot)?.specializations)
+      .find(spec => normalized(spec.name ?? spec.cName ?? spec.specName) === specKey)
+    const mapping = roleSlot ? foreverRoleSpecs[slot + '/' + specKey] : undefined
+    const resolved = mapping && (!mapping[2] || iconFor(specMetadata) === mapping[2]) ? mapping : undefined
+    const name = classes.get(slot) ?? resolved?.[0]
+    if (!name && !roleSlot) continue
     seen.add(id)
-    const group = counts.get(name) ?? { count: 0, specs: new Map<string, number>() }
-    const spec = specsByClass[name]?.find(spec => normalized(spec) === normalized(row.specName))
-    group.count++
-    if (spec) group.specs.set(spec, (group.specs.get(spec) ?? 0) + 1)
-    counts.set(name, group)
-    const role = roleName(row.roleName)
     if (role) roleCounts.set(role, (roleCounts.get(role) ?? 0) + 1)
+    if (!name) continue
+    const group = counts.get(name) ?? { count: 0, specs: new Map<string, { count: number; iconId?: string }>() }
+    const spec = resolved?.[1] ?? specsByClass[name]?.find(spec => normalized(spec) === specKey)
+    group.count++
+    if (spec) {
+      const current = group.specs.get(spec)
+      group.specs.set(spec, { count: (current?.count ?? 0) + 1, ...withIcon(current?.iconId ?? iconFor(specMetadata)) })
+    }
+    counts.set(name, group)
   }
   const classRows: ClassCount[] = [...counts].sort(([a],[b]) => a.localeCompare(b)).map(([name, group]) => {
     const tpl = meta.get(normalized(name))
-    const specMeta = new Map(templateRows(tpl?.specs ?? tpl?.specializations).map(row => [normalized(row.name ?? row.cName ?? row.specName), row]))
-    const specs = [...group.specs].sort(([a],[b]) => a.localeCompare(b)).map(([name, count]) => ({
-      name, count, ...withIcon(iconFor(specMeta.get(normalized(name)))),
+    const specs = [...group.specs].sort(([a],[b]) => a.localeCompare(b)).map(([name, { count, iconId }]) => ({
+      name, count, ...withIcon(iconId),
     }))
     return { name, count: group.count, ...withIcon(iconFor(tpl)), ...(specs.length ? { specs } : {}) }
   })
   const roleRows: RaidRoleCount[] = roles.map(name => ({
-    name, count: roleCounts.get(name) ?? 0, ...withIcon(iconFor(roleMeta.get(name))),
+    name, count: roleCounts.get(name) ?? 0, ...withIcon(iconFor(roleMeta.get(name) ?? (roleFirst ? meta.get(({ Tanks: 'tank', Healers: 'healer', Melee: 'melee', Ranged: 'ranged' })[name]) : undefined))),
   }))
   const statusRows: RaidStatusCount[] = statuses.flatMap(name => {
     const count = statusCounts.get(name)
@@ -119,7 +154,7 @@ export function asRaidEvent(value: unknown, guild: string, channel: string, id: 
   if (!Number.isFinite(starts) || starts < now || starts > now + 366 * 86400_000) return null
   const title = typeof row.title === 'string' ? row.title.replace(/^Web:\s*/i, '').replace(/[\r\n\t]/g, ' ').trim().slice(0, 100) : ''
   if (!title) return null
-  const signupSummary = summariseRaidSignups(row.signUps, row.classes, row.roles)
+  const signupSummary = summariseRaidSignups(row.signUps, row.classes, row.roles, row.templateId)
   return {
     title, startsAt: new Date(starts).toISOString(),
     ...(Number.isFinite(ends) && ends > starts && ends - starts <= 7 * 86400_000 ? { endsAt: new Date(ends).toISOString() } : {}),

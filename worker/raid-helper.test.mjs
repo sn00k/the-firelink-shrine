@@ -112,3 +112,40 @@ test('only bench, late and tentative are published once, separately from confirm
     signup(5, { className: 'Absence', status: 'default' }),
   ] }, guild, channel, id, now).statuses, undefined)
 })
+
+test('WoW Forever role-first signups count even when the API labels the role DPS', () => {
+  const signup = (key, values) => ({ userId: '10000000000000003' + key, status: 'primary', ...values })
+  const input = {
+    ...raid, templateId: 'wowforever',
+    classes: [{ name: 'Ranged', emoteId: '592446395596931072', specs: [
+      { name: 'Affliction', emoteId: '637564406984867861' },
+      { name: 'Beastmastery', emoteId: '1563746599866335233' },
+    ] }, { name: 'Tank', specs: [
+      { name: 'Protection1', emoteId: '637564297647489034' },
+      { name: 'Protection', emoteId: '111111111111111111' },
+    ] }],
+    signUps: [
+      signup(1, { className: 'Ranged', specName: 'Affliction', roleName: 'Dps', name: 'Private' }),
+      signup(1, { className: 'Ranged', specName: 'Affliction', roleName: 'Dps' }),
+      signup(2, { className: 'Ranged', specName: 'Beastmastery', roleName: 'Dps' }),
+      signup(3, { className: 'Tank', specName: 'Protection1', roleName: 'Tanks' }),
+      signup(4, { className: 'Tank', specName: 'Protection', roleName: 'Tanks' }),
+      signup(5, { className: 'Ranged', specName: 'Affliction', roleName: 'Dps', status: 'secondary' }),
+      signup(6, { className: 'Late', status: 'default' }),
+    ],
+  }
+  const clean = asRaidEvent(input, guild, channel, id, now)
+  assert.equal(clean.confirmedCount, 4)
+  assert.deepEqual(clean.roles, [
+    { name: 'Tanks', count: 2 }, { name: 'Healers', count: 0 }, { name: 'Melee', count: 0 },
+    { name: 'Ranged', count: 2, iconId: '592446395596931072' },
+  ])
+  assert.deepEqual(clean.classes, [
+    { name: 'Hunter', count: 1, specs: [{ name: 'Beast Mastery', count: 1, iconId: '1563746599866335233' }] },
+    { name: 'Paladin', count: 1, specs: [{ name: 'Protection', count: 1, iconId: '637564297647489034' }] },
+    { name: 'Warlock', count: 1, specs: [{ name: 'Affliction', count: 1, iconId: '637564406984867861' }] },
+  ])
+  assert.deepEqual(clean.statuses, [{ name: 'Late', count: 1 }])
+  assert.doesNotMatch(JSON.stringify(clean), /10000000000000003|Private/)
+  assert.equal(asRaidEvent({ ...input, templateId: 'other' }, guild, channel, id, now).confirmedCount, 0)
+})
